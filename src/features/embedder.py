@@ -2,17 +2,26 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 import hashlib
 import logging
+import os
 import re
+import time
 from pathlib import Path
 from typing import Optional, Protocol
 
 import numpy as np
+import requests
 
 from src.config import settings
 
 logger = logging.getLogger(__name__)
+
+EMBEDDER_MODE = os.getenv("EMBEDDER_MODE", "local").lower()
+HF_INFERENCE_URL_TEMPLATE = (
+    "https://router.huggingface.co/hf-inference/models/{model_name}/pipeline/feature-extraction"
+)
 
 
 def _l2_normalize(matrix: np.ndarray) -> np.ndarray:
@@ -167,12 +176,75 @@ class SentenceTransformerEmbedder:
         return np.stack([self._ram_cache[h] for h in hashes], axis=0).astype(np.float32)
 
 
+def _request_hf_embedding(text: str, model_name: str, timeout: int = 30) -> np.ndarray:
+    """Call Hugging Face Inference feature-extraction API with 503 retries."""
+    api_url = HF_INFERENCE_URL_TEMPLATE.format(model_name=model_name)
+    token = os.getenv("HF_TOKEN") or settings.hf_token or ""
+    headers = {"Authorization": f"Bearer {token}"}
+
+    last_exc: Optional[Exception] = None
+    for attempt in range(3):
+        try:
+            response = requests.post(
+                api_url,
+                headers=headers,
+                json={"inputs": text},
+                timeout=timeout,
+            )
+            if response.status_code == 503 and attempt < 2:
+                time.sleep(0.5 * (attempt + 1))
+                continue
+            response.raise_for_status()
+            arr = np.asarray(response.json(), dtype=np.float32)
+            if arr.ndim == 3:
+                arr = arr[0]
+            if arr.ndim == 2:
+                vec = np.mean(arr, axis=0)
+            elif arr.ndim == 1:
+                vec = arr
+            else:
+                raise ValueError(f"Unexpected embedding response shape: {arr.shape}")
+            return _l2_normalize(vec.reshape(1, -1))[0].astype(np.float32)
+        except Exception as exc:
+            last_exc = exc
+            if attempt < 2 and isinstance(exc, requests.HTTPError) and getattr(exc.response, "status_code", None) == 503:
+                time.sleep(0.5 * (attempt + 1))
+                continue
+            if attempt >= 2 or not (
+                isinstance(exc, requests.HTTPError) and getattr(exc.response, "status_code", None) == 503
+            ):
+                break
+    raise RuntimeError(f"Hugging Face Inference API embedding failed: {last_exc}") from last_exc
+
+
+@lru_cache(maxsize=512)
+def _cached_hf_embedding(text: str, model_name: str) -> np.ndarray:
+    """LRU-cached single-text embedding lookup by text content and model name."""
+    return _request_hf_embedding(text=text, model_name=model_name)
+
+
+class HFInferenceEmbedder:
+    """Zero-PyTorch embedder backed by Hugging Face Router feature-extraction API."""
+
+    def __init__(self, model_name: Optional[str] = None) -> None:
+        self.model_name = model_name or settings.embedding_model
+
+    def encode(self, texts: list[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, 384), dtype=np.float32)
+        vectors = [_cached_hf_embedding(str(text), self.model_name) for text in texts]
+        return np.stack(vectors, axis=0).astype(np.float32)
+
+
 def build_embedder(
     model_name: Optional[str] = None,
     use_lightweight: bool = False,
     allow_fallback: bool = True,
 ) -> TextEmbedder:
-    """Factory returning either LightweightHashEmbedder or SentenceTransformerEmbedder."""
+    """Factory returning LightweightHashEmbedder, HFInferenceEmbedder, or SentenceTransformerEmbedder."""
     if use_lightweight:
         return LightweightHashEmbedder()
+    active_mode = os.getenv("EMBEDDER_MODE", EMBEDDER_MODE).strip().lower()
+    if active_mode == "hf_api":
+        return HFInferenceEmbedder(model_name=model_name)
     return SentenceTransformerEmbedder(model_name=model_name, allow_fallback=allow_fallback)

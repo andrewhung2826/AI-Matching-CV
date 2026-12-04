@@ -31,3 +31,7 @@ htmlcov/
 Thumbs.db
 .vscode/
 .idea/
+
+# Runtime DB & processed caches
+data/recruitment.db
+data/processed/

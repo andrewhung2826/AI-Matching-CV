@@ -2,15 +2,21 @@ services:
   - type: web
     name: ml-llm-matching-api
     runtime: docker
-    dockerfilePath: ./Dockerfile
+    dockerfilePath: ./Dockerfile.render
     healthCheckPath: /api/health
     envVars:
       - key: APP_ENV
         value: production
+      - key: EMBEDDER_MODE
+        value: hf_api
+      - key: HF_TOKEN
+        sync: false
       - key: LLM_PROVIDER
         value: gemini
       - key: GEMINI_API_KEY
         sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
       - key: CORS_ORIGINS
         value: "*"
       - key: MAX_UPLOAD_SIZE_MB

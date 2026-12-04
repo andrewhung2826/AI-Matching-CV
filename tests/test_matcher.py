@@ -493,3 +493,67 @@ def test_classification_groupkfold_and_3class_shap_predictor(tmp_path):
     assert 0.0 <= lr_res.match_score <= 100.0
     assert lr_res.match_label in {"Not Matched", "Potential", "Strong Match"}
     assert len(lr_res.top_positive_factors) + len(lr_res.top_negative_factors) > 0
+
+
+def test_hf_api_embedder_mock_2d_pooling_retry_and_lru_cache(monkeypatch):
+    from src.features import embedder as emb_mod
+
+    emb_mod._cached_hf_embedding.cache_clear()
+    monkeypatch.setenv("EMBEDDER_MODE", "hf_api")
+    monkeypatch.setenv("HF_TOKEN", "hf_test_secret_token")
+
+    call_log: list[tuple[str, dict, dict, int]] = []
+    token_matrix = np.ones((3, 384), dtype=np.float32) * 2.0
+    vec_1d = np.arange(384, dtype=np.float32) + 1.0
+
+    class _FakeResponse:
+        def __init__(self, status_code: int, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                import requests
+
+                raise requests.HTTPError(f"HTTP {self.status_code}", response=self)
+
+    def _fake_post(url, headers=None, json=None, timeout=None):
+        call_log.append((url, headers or {}, json or {}, timeout))
+        # Lần gọi 1 & 2 cho văn bản đầu giả lập HTTP 503 để kiểm tra retry 2 lần
+        if len(call_log) <= 2:
+            return _FakeResponse(503, {"error": "Model loading"})
+        # Lần gọi 3 trả về ma trận token embeddings 2D (3 x 384)
+        if json.get("inputs") == "Python FastAPI engineer":
+            return _FakeResponse(200, token_matrix.tolist())
+        # Văn bản thứ 2 trả về vector 1D (384,)
+        return _FakeResponse(200, vec_1d.tolist())
+
+    monkeypatch.setattr(emb_mod.requests, "post", _fake_post)
+    monkeypatch.setattr(emb_mod.time, "sleep", lambda _s: None)
+
+    embedder = emb_mod.build_embedder()
+    assert isinstance(embedder, emb_mod.HFInferenceEmbedder)
+
+    # Encode lần 1: văn bản 1 gặp hai lần 503 rồi thành công (3 calls), văn bản 2 (1 call)
+    out1 = embedder.encode(["Python FastAPI engineer", "Docker Kubernetes engineer"])
+    assert out1.shape == (2, 384)
+    assert out1.dtype == np.float32
+    assert len(call_log) == 4
+    assert "router.huggingface.co/hf-inference/models/" in call_log[0][0]
+    assert call_log[0][0].endswith("/pipeline/feature-extraction")
+    assert call_log[0][1]["Authorization"] == "Bearer hf_test_secret_token"
+    assert call_log[0][3] == 30
+    np.testing.assert_allclose(np.linalg.norm(out1[0]), 1.0, atol=1e-5)
+
+    # Encode lại đúng văn bản đã cache -> không gọi HTTP thêm, phải lấy từ lru_cache
+    out2 = embedder.encode(["Python FastAPI engineer"])
+    assert out2.shape == (1, 384)
+    assert out2.dtype == np.float32
+    assert len(call_log) == 4
+    np.testing.assert_allclose(out2[0], out1[0], atol=1e-6)
+    cache_info = emb_mod._cached_hf_embedding.cache_info()
+    assert cache_info.maxsize == 512
+    assert cache_info.hits >= 1
