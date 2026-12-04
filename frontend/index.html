@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Intelligent Recruitment — CV-JD Matching Dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-brand">
+      <div class="brand-badge">ML+LLM</div>
+      <div>
+        <h1>Intelligent Recruitment Matching System</h1>
+        <p>PII Anonymization · Structured Extraction · ML + SHAP Explainability</p>
+      </div>
+    </div>
+    <div class="topbar-status" id="healthStatus">Connecting to API...</div>
+  </header>
+
+  <main class="layout">
+    <!-- Sidebar: Job Description Management & 1-Click Demo -->
+    <aside class="sidebar">
+      <div class="card">
+        <div class="card-header">
+          <h2>Job Descriptions</h2>
+        </div>
+        <button id="btnSeedDemo" class="btn btn-accent btn-full">
+          Load Demo Data
+        </button>
+        <button id="btnToggleNewJd" class="btn btn-outline btn-full" style="margin-top: 8px;">
+          + New Job Description
+        </button>
+
+        <form id="newJdForm" class="jd-form hidden">
+          <label for="jdTitleInput">Role Title</label>
+          <input id="jdTitleInput" type="text" placeholder="e.g., Senior Python / ML Engineer" required />
+
+          <label for="jdTextInput">Job Description Text</label>
+          <textarea id="jdTextInput" rows="6" placeholder="Paste required skills, years of experience, and education requirements..." required></textarea>
+
+          <label class="checkbox-row">
+            <input id="jdUseLlm" type="checkbox" />
+            <span>Parse JD with LLM (uses fast Heuristic parser by default)</span>
+          </label>
+
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary">Save JD</button>
+            <button type="button" id="btnCancelJd" class="btn btn-ghost">Cancel</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3>Saved JDs</h3>
+          <span id="jdCountBadge" class="pill">0</span>
+        </div>
+        <ul id="jdList" class="jd-list">
+          <li class="empty-hint">No Job Descriptions yet. Create one or click Load Demo Data.</li>
+        </ul>
+      </div>
+    </aside>
+
+    <!-- Main Workspace: Batch Upload + Candidate Leaderboard -->
+    <section class="workspace">
+      <div id="noJdState" class="card empty-state">
+        <h2>Select or Create a Job Description to Begin</h2>
+        <p>Click <strong>Load Demo Data</strong> on the left sidebar to instantly populate 1 sample JD and 3 sample CVs.</p>
+      </div>
+
+      <div id="jdWorkspace" class="hidden">
+        <!-- JD Summary -->
+        <div class="card jd-summary-card">
+          <div class="jd-summary-top">
+            <div>
+              <h2 id="activeJdTitle">—</h2>
+              <div id="activeJdMeta" class="muted"></div>
+            </div>
+            <button id="btnDeleteActiveJd" class="btn btn-danger-outline">Delete JD</button>
+          </div>
+          <div id="activeJdSkills" class="chip-group"></div>
+        </div>
+
+        <!-- Batch Upload Zone -->
+        <div class="card">
+          <div class="card-header">
+            <h3>Batch Upload CVs (.pdf, .docx — max 5MB/file)</h3>
+            <span id="pollingIndicator" class="polling-badge hidden">Processing in background...</span>
+          </div>
+          <div id="dropZone" class="drop-zone">
+            <input id="cvFileInput" type="file" multiple accept=".pdf,.docx" class="hidden" />
+            <p><strong>Drag &amp; drop multiple CV files here</strong> or <button type="button" id="btnBrowseFiles" class="link-btn">browse from computer</button></p>
+            <span class="muted">Automatically masks PII, removes temporary files after processing, and ranks candidates in real time.</span>
+          </div>
+          <div id="uploadMessage" class="status-msg hidden"></div>
+        </div>
+
+        <!-- Filters & Candidate Leaderboard -->
+        <div class="card">
+          <div class="card-header">
+            <h3>Candidate Leaderboard</h3>
+            <span id="candCountBadge" class="pill">0 candidates</span>
+          </div>
+
+          <div class="filter-bar">
+            <input id="filterSearch" type="text" placeholder="Search by filename or skill..." />
+            <select id="filterLabel">
+              <option value="All">All Match Labels</option>
+              <option value="Strong Match">Strong Match</option>
+              <option value="Potential">Potential</option>
+              <option value="Not Matched">Not Matched</option>
+            </select>
+            <input id="filterMinScore" type="number" min="0" max="100" step="1" placeholder="Min. Score" />
+            <button id="btnApplyFilter" class="btn btn-primary">Filter</button>
+          </div>
+
+          <div class="table-wrap">
+            <table class="leaderboard-table">
+              <thead>
+                <tr>
+                  <th>Rank</th>
+                  <th>CV File</th>
+                  <th>Layout</th>
+                  <th>Match Score</th>
+                  <th>Match Label</th>
+                  <th>Missing Required Skills</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="leaderboardBody">
+                <tr><td colspan="7" class="empty-hint">No candidates uploaded for this JD yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Candidate Detail & Human-in-the-Loop Review Modal -->
+  <div id="detailModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <div>
+          <h2 id="modalCandidateName">Candidate Details</h2>
+          <p id="modalCandidateMeta" class="muted"></p>
+        </div>
+        <button id="btnCloseModal" class="btn btn-ghost">✕ Close</button>
+      </div>
+
+      <div id="modalWarnings" class="warning-stack hidden"></div>
+
+      <div class="detail-grid">
+        <div class="stat-box">
+          <span class="stat-label">Match Score &amp; Match Label</span>
+          <div class="stat-score-row">
+            <strong id="modalScoreValue">—</strong>
+            <span id="modalLabelBadge" class="label-badge">—</span>
+          </div>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">Anonymized PII</span>
+          <div id="modalPiiCounts" class="chip-group"></div>
+        </div>
+      </div>
+
+      <div class="section-block">
+        <h3>Model Explainability (Top SHAP Factors)</h3>
+        <div class="shap-columns">
+          <div>
+            <h4 class="shap-heading pos">Positive Contributors (+)</h4>
+            <div id="shapPosChart" class="shap-chart"></div>
+          </div>
+          <div>
+            <h4 class="shap-heading neg">Negative Contributors (-)</h4>
+            <div id="shapNegChart" class="shap-chart"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-block">
+        <h3>AI Explanation</h3>
+        <div id="modalExplanation" class="explanation-box"></div>
+      </div>
+
+      <div class="section-block">
+        <h3>Missing Required Skills</h3>
+        <div id="modalMissingSkills" class="chip-group"></div>
+      </div>
+
+      <!-- Human-in-the-Loop Review Form -->
+      <div class="section-block hitl-box">
+        <h3>Human-in-the-Loop Review</h3>
+        <p class="muted">Adjust extracted skills or Years of Experience below and re-score immediately.</p>
+
+        <div class="hitl-row">
+          <div class="hitl-exp">
+            <label for="hitlExpInput">Years of Experience</label>
+            <input id="hitlExpInput" type="number" min="0" max="50" step="0.1" />
+          </div>
+          <div class="hitl-add-skill">
+            <label for="hitlNewSkillInput">Add Skill</label>
+            <div class="inline-input-group">
+              <input id="hitlNewSkillInput" type="text" placeholder="e.g., Docker, Kubernetes..." />
+              <button type="button" id="btnAddSkill" class="btn btn-outline">+ Add</button>
+            </div>
+          </div>
+        </div>
+
+        <label class="sub-label">Extracted Skills (click × to remove):</label>
+        <div id="hitlSkillsList" class="chip-group"></div>
+
+        <div class="hitl-actions">
+          <button type="button" id="btnRescore" class="btn btn-primary">Save &amp; Re-score</button>
+          <span id="hitlStatusMsg" class="muted"></span>
+        </div>
+      </div>
+
+      <div class="section-block">
+        <h3>Evidence Quotes</h3>
+        <ul id="modalEvidenceList" class="evidence-list"></ul>
+      </div>
+    </div>
+  </div>
+
+  <script src="/config.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
