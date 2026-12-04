@@ -557,3 +557,59 @@ def test_hf_api_embedder_mock_2d_pooling_retry_and_lru_cache(monkeypatch):
     cache_info = emb_mod._cached_hf_embedding.cache_info()
     assert cache_info.maxsize == 512
     assert cache_info.hits >= 1
+
+
+def test_gemini_api_embedder_mock_and_lru_cache(monkeypatch):
+    from types import SimpleNamespace
+    from google import genai
+    from src.features import embedder as emb_mod
+
+    emb_mod._cached_gemini_embedding.cache_clear()
+    monkeypatch.setenv("EMBEDDER_MODE", "gemini_api")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+
+    calls: list[dict] = []
+
+    class _FakeModels:
+        def embed_content(self, model: str, contents: str, config=None):
+            calls.append({"model": model, "contents": contents, "config": config})
+            vals = (np.arange(384, dtype=np.float32) + len(calls)).tolist()
+            return SimpleNamespace(embeddings=[SimpleNamespace(values=vals)])
+
+    class _FakeClient:
+        def __init__(self, api_key: str):
+            assert api_key == "test-gemini-key"
+            self.models = _FakeModels()
+
+    monkeypatch.setattr(genai, "Client", _FakeClient)
+
+    # Even when SentenceTransformer bundle name is passed, GeminiEmbedder resolves gemini-embedding-001
+    embedder = emb_mod.build_embedder(
+        model_name="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+    )
+    assert isinstance(embedder, emb_mod.GeminiEmbedder)
+    assert embedder.model_name == "gemini-embedding-001"
+
+    out1 = embedder.encode(["Senior Python Developer", "Backend PostgreSQL Engineer"])
+    assert out1.shape == (2, 384)
+    assert out1.dtype == np.float32
+    assert len(calls) == 2
+    assert calls[0]["model"] == "gemini-embedding-001"
+    assert calls[0]["config"].output_dimensionality == 384
+    np.testing.assert_allclose(np.linalg.norm(out1[0]), 1.0, atol=1e-5)
+
+    # Second encode with already-cached string hits lru_cache(maxsize=512) -> no extra API call
+    out2 = embedder.encode(["Senior Python Developer"])
+    assert out2.shape == (1, 384)
+    assert out2.dtype == np.float32
+    assert len(calls) == 2
+    np.testing.assert_allclose(out2[0], out1[0], atol=1e-6)
+    cache_info = emb_mod._cached_gemini_embedding.cache_info()
+    assert cache_info.maxsize == 512
+    assert cache_info.hits >= 1
+
+    # Blank text returns zero vector without calling API
+    out_blank = embedder.encode(["   "])
+    assert out_blank.shape == (1, 384)
+    assert float(np.sum(np.abs(out_blank[0]))) == 0.0
+    assert len(calls) == 2

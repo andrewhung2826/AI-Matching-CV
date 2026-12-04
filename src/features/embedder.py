@@ -22,6 +22,8 @@ EMBEDDER_MODE = os.getenv("EMBEDDER_MODE", "local").lower()
 HF_INFERENCE_URL_TEMPLATE = (
     "https://router.huggingface.co/hf-inference/models/{model_name}/pipeline/feature-extraction"
 )
+GEMINI_EMBEDDING_MODEL = "gemini-embedding-001"
+GEMINI_EMBEDDING_DIM = 384
 
 
 def _l2_normalize(matrix: np.ndarray) -> np.ndarray:
@@ -236,15 +238,82 @@ class HFInferenceEmbedder:
         return np.stack(vectors, axis=0).astype(np.float32)
 
 
+def _request_gemini_embedding(
+    text: str,
+    model_name: str = GEMINI_EMBEDDING_MODEL,
+) -> np.ndarray:
+    """Call Google Gemini embed_content API returning a 384-dim L2-normalized vector."""
+    if not text.strip():
+        return np.zeros(GEMINI_EMBEDDING_DIM, dtype=np.float32)
+
+    api_key = os.getenv("GEMINI_API_KEY") or settings.gemini_api_key
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY is required when EMBEDDER_MODE=gemini_api.")
+
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=api_key)
+    response = client.models.embed_content(
+        model=model_name,
+        contents=text,
+        config=types.EmbedContentConfig(output_dimensionality=GEMINI_EMBEDDING_DIM),
+    )
+
+    embeddings = getattr(response, "embeddings", None)
+    if not embeddings:
+        raise RuntimeError("Gemini embed_content returned empty embeddings.")
+
+    first_emb = embeddings[0]
+    values = (
+        first_emb.get("values")
+        if isinstance(first_emb, dict)
+        else getattr(first_emb, "values", None)
+    )
+    if values is None:
+        raise RuntimeError("Gemini embedding object is missing 'values'.")
+
+    vec = np.asarray(values, dtype=np.float32)
+    return _l2_normalize(vec.reshape(1, -1))[0].astype(np.float32)
+
+
+@lru_cache(maxsize=512)
+def _cached_gemini_embedding(
+    text: str,
+    model_name: str = GEMINI_EMBEDDING_MODEL,
+) -> np.ndarray:
+    """LRU-cached single-text Gemini embedding lookup."""
+    return _request_gemini_embedding(text=text, model_name=model_name)
+
+
+class GeminiEmbedder:
+    """Zero-PyTorch embedder backed by Google Gemini gemini-embedding-001 (384 dims)."""
+
+    def __init__(self, model_name: Optional[str] = None) -> None:
+        # Ignore local SentenceTransformer repo names passed from matcher_bundle.joblib
+        if model_name and "gemini" in model_name.lower():
+            self.model_name = model_name
+        else:
+            self.model_name = GEMINI_EMBEDDING_MODEL
+
+    def encode(self, texts: list[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, GEMINI_EMBEDDING_DIM), dtype=np.float32)
+        vectors = [_cached_gemini_embedding(str(text), self.model_name) for text in texts]
+        return np.stack(vectors, axis=0).astype(np.float32)
+
+
 def build_embedder(
     model_name: Optional[str] = None,
     use_lightweight: bool = False,
     allow_fallback: bool = True,
 ) -> TextEmbedder:
-    """Factory returning LightweightHashEmbedder, HFInferenceEmbedder, or SentenceTransformerEmbedder."""
+    """Factory returning LightweightHash, HFInference, Gemini, or SentenceTransformer embedder."""
     if use_lightweight:
         return LightweightHashEmbedder()
     active_mode = os.getenv("EMBEDDER_MODE", EMBEDDER_MODE).strip().lower()
+    if active_mode == "gemini_api":
+        return GeminiEmbedder(model_name=model_name)
     if active_mode == "hf_api":
         return HFInferenceEmbedder(model_name=model_name)
     return SentenceTransformerEmbedder(model_name=model_name, allow_fallback=allow_fallback)
