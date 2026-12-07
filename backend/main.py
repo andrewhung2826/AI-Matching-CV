@@ -12,7 +12,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 import pymupdf
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, UploadFile
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -183,14 +183,34 @@ def _generate_demo_pdfs(temp_dir: Path) -> list[tuple[str, Path]]:
     return generated
 
 
+DEMO_JD_ID = "jd_demo_ml_backend"
+
+
 def _seed_demo_workspace(
     active_db: RecruitmentDB,
     active_pipeline: RecruitmentPipeline,
     temp_dir: Path,
 ) -> dict[str, Any]:
-    """Seed one demo JD and three sample CVs processed locally (fast offline mode)."""
+    """Seed one demo JD and three sample CVs idempotently (reopening existing demo data if present)."""
+    existing_demo = next(
+        (
+            jd
+            for jd in active_db.list_jds()
+            if str(jd["id"]).startswith("jd_demo_") or str(jd["id"]) == DEMO_JD_ID
+        ),
+        None,
+    )
+    if existing_demo is not None:
+        existing_candidates = active_db.list_candidates_ranked(jd_id=existing_demo["id"])
+        return {
+            "jd": existing_demo,
+            "seeded_candidates": [c["candidate_id"] for c in existing_candidates],
+            "candidates": existing_candidates,
+            "already_seeded": True,
+        }
+
     temp_dir.mkdir(parents=True, exist_ok=True)
-    jd_id = f"jd_demo_{uuid4().hex[:8]}"
+    jd_id = DEMO_JD_ID
     jd_title = "Machine Learning / Python Backend Engineer"
     jd_raw_text = (
         "Job Title: Machine Learning / Python Backend Engineer\n"
@@ -241,6 +261,7 @@ def _seed_demo_workspace(
         "jd": jd_record,
         "seeded_candidates": seeded_ids,
         "candidates": active_db.list_candidates_ranked(jd_id=jd_id),
+        "already_seeded": False,
     }
 
 
@@ -485,12 +506,15 @@ def create_app(
         return {"status": "deleted", "candidate_id": candidate_id}
 
     @app.post("/api/demo/seed", status_code=201)
-    def seed_demo_data() -> dict[str, Any]:
-        return _seed_demo_workspace(
+    def seed_demo_data(response: Response) -> dict[str, Any]:
+        result = _seed_demo_workspace(
             active_db=_get_db(),
             active_pipeline=_get_pipeline(),
             temp_dir=resolved_temp_dir,
         )
+        if result.get("already_seeded"):
+            response.status_code = 200
+        return result
 
     frontend_dir = settings.project_root / "frontend"
     if frontend_dir.exists():

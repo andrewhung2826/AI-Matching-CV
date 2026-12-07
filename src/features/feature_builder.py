@@ -51,8 +51,17 @@ _NICE_TO_HAVE_CUE = re.compile(
     r"\b(?:nice\s+to\s+have|preferred|bonus|plus|optional|advantage|ưu\s*tiên|điểm\s*cộng|lợi\s*thế)\b",
     re.IGNORECASE,
 )
+_MUST_HAVE_HARD_CUE = re.compile(
+    r"\b(?:must\s+have|required|bắt\s*buộc)\b",
+    re.IGNORECASE,
+)
+_SECTION_RESET_CUE = re.compile(
+    r"\b(?:must\s+have|required|requirements?|qualifications?|responsibilities|responsibility|duties|benefits?|about\s+us|overview|job\s+description|education|bắt\s*buộc|yêu\s*cầu|mô\s*tả\s+công\s*việc|quyền\s*lợi)\b",
+    re.IGNORECASE,
+)
+_BULLET_LINE_PATTERN = re.compile(r"^(?:[-•*]|\d+[.)])\s+")
 _YEARS_EXP_PATTERN = re.compile(
-    r"(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?|năm)(?:\s+of)?(?:\s+experience|\s+kinh\s*nghiệm)?",
+    r"(\d+(?:\.\d+)?)\s*(?:\+|(?:\s*(?:[-–—~]|to|đến)\s*\d+(?:\.\d+)?\s*\+?))?\s*(?:years?|yrs?|năm)(?:\s+of)?(?:\s+experience|\s+kinh\s*nghiệm)?",
     re.IGNORECASE,
 )
 _RESP_CUE_PATTERN = re.compile(
@@ -88,9 +97,27 @@ def extract_jd_heuristics(jd_text: str, jd_id: str) -> JDExtracted:
     nice_seen: set[str] = set()
     responsibilities: list[str] = []
 
+    in_nice_section = False
     for line in lines:
         line_skills = [skill for skill, _ in find_skills_in_text(line)]
-        is_nice_line = bool(_NICE_TO_HAVE_CUE.search(line))
+        has_nice_cue = bool(_NICE_TO_HAVE_CUE.search(line))
+        has_hard_required = bool(_MUST_HAVE_HARD_CUE.search(line))
+        has_reset_cue = bool(_SECTION_RESET_CUE.search(line))
+        is_bullet = bool(_BULLET_LINE_PATTERN.match(line))
+        ends_with_colon = line.endswith((":", "："))
+
+        # Update multi-line section context when encountering a section header
+        if has_nice_cue and not has_hard_required:
+            if (not is_bullet and (ends_with_colon or not line_skills)) or (
+                ends_with_colon and not line_skills
+            ):
+                in_nice_section = True
+        elif has_reset_cue or (not is_bullet and ends_with_colon):
+            in_nice_section = False
+
+        is_nice_line = (has_nice_cue and not has_hard_required) or (
+            in_nice_section and not has_hard_required
+        )
 
         for skill in line_skills:
             key = skill.lower()

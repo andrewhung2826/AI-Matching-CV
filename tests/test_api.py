@@ -280,6 +280,20 @@ def test_demo_seed_endpoint(tmp_path: Path) -> None:
     # Zero leftover temp PDFs
     assert list(temp_dir.iterdir()) == []
 
+    # Second click on "Load Demo Data" reopens existing demo set without duplicating JD/CVs
+    second_res = client.post("/api/demo/seed")
+    assert second_res.status_code == 200
+    second_payload = second_res.json()
+    assert second_payload["already_seeded"] is True
+    assert second_payload["jd"]["id"] == payload["jd"]["id"]
+    assert len(second_payload["candidates"]) == 3
+    assert len(client.get("/api/jds").json()) == 1
+    assert client.get("/api/health").json()["counts"] == {
+        "jds": 1,
+        "candidates": 3,
+        "match_results": 3,
+    }
+
 
 def test_startup_auto_seed_when_empty(tmp_path: Path) -> None:
     embedder = LightweightHashEmbedder()

@@ -613,3 +613,56 @@ def test_gemini_api_embedder_mock_and_lru_cache(monkeypatch):
     assert out_blank.shape == (1, 384)
     assert float(np.sum(np.abs(out_blank[0]))) == 0.0
     assert len(calls) == 2
+
+
+def test_jd_heuristics_experience_range_and_multiline_preferred_skills():
+    from src.features.feature_builder import extract_jd_heuristics
+
+    # 1. Experience ranges ("2–5 years of experience", "3 to 6 yrs", "1.5-3 năm") must take min bound
+    jd_range = extract_jd_heuristics(
+        "Backend Engineer\n2–5 years of experience in Python and FastAPI.",
+        jd_id="jd_range_1",
+    )
+    assert jd_range.min_years_exp == 2.0
+
+    jd_to = extract_jd_heuristics(
+        "Senior Engineer\nRequirements: 3 to 6 yrs backend development, 1.5-3 năm Python.",
+        jd_id="jd_range_2",
+    )
+    assert jd_to.min_years_exp == 3.0
+
+    # 2. Inline vs multiline Preferred skills must both classify into nice_to_have_skills
+    jd_inline = extract_jd_heuristics(
+        "Backend Engineer\nRequired: Python\nPreferred: Docker",
+        jd_id="jd_pref_inline",
+    )
+    assert "Python" in jd_inline.must_have_skills
+    assert "Docker" in jd_inline.nice_to_have_skills
+    assert "Docker" not in jd_inline.must_have_skills
+
+    jd_multiline = extract_jd_heuristics(
+        "Backend Engineer\n"
+        "Requirements:\n"
+        "- Python\n"
+        "- FastAPI\n"
+        "Preferred skills:\n"
+        "- Docker\n"
+        "- Kubernetes\n"
+        "Responsibilities:\n"
+        "- Maintain services with Git",
+        jd_id="jd_pref_multi",
+    )
+    assert "Python" in jd_multiline.must_have_skills
+    assert "FastAPI" in jd_multiline.must_have_skills
+    assert "Git" in jd_multiline.must_have_skills
+    assert "Docker" in jd_multiline.nice_to_have_skills
+    assert "Kubernetes" in jd_multiline.nice_to_have_skills
+    assert "Docker" not in jd_multiline.must_have_skills
+    assert "Kubernetes" not in jd_multiline.must_have_skills
+
+    jd_pref_qual = extract_jd_heuristics(
+        "Backend Engineer\nPreferred Qualifications:\n- Docker",
+        jd_id="jd_pref_qual",
+    )
+    assert "Docker" in jd_pref_qual.nice_to_have_skills
+    assert "Docker" not in jd_pref_qual.must_have_skills
