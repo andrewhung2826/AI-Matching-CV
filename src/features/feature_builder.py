@@ -97,38 +97,53 @@ def extract_jd_heuristics(jd_text: str, jd_id: str) -> JDExtracted:
     nice_seen: set[str] = set()
     responsibilities: list[str] = []
 
+    required_years: list[float] = []
     in_nice_section = False
     for line in lines:
-        line_skills = [skill for skill, _ in find_skills_in_text(line)]
+        # Headings set the default for the following bullets. Inline qualifiers
+        # only apply within the current line.
         has_nice_cue = bool(_NICE_TO_HAVE_CUE.search(line))
-        has_hard_required = bool(_MUST_HAVE_HARD_CUE.search(line))
-        has_reset_cue = bool(_SECTION_RESET_CUE.search(line))
-        is_bullet = bool(_BULLET_LINE_PATTERN.match(line))
-        ends_with_colon = line.endswith((":", "："))
-
-        # Update multi-line section context when encountering a section header
-        if has_nice_cue and not has_hard_required:
-            if (not is_bullet and (ends_with_colon or not line_skills)) or (
-                ends_with_colon and not line_skills
-            ):
-                in_nice_section = True
-        elif has_reset_cue or (not is_bullet and ends_with_colon):
-            in_nice_section = False
-
-        is_nice_line = (has_nice_cue and not has_hard_required) or (
-            in_nice_section and not has_hard_required
+        is_heading = line.endswith((":", "：")) or (
+            not _BULLET_LINE_PATTERN.match(line)
+            and not find_skills_in_text(line)
+            and not _YEARS_EXP_PATTERN.search(line)
         )
+        if is_heading:
+            if has_nice_cue and not _MUST_HAVE_HARD_CUE.search(line):
+                in_nice_section = True
+            elif _SECTION_RESET_CUE.search(line) or line.endswith((":", "：")):
+                in_nice_section = False
 
-        for skill in line_skills:
-            key = skill.lower()
-            if is_nice_line:
-                if key not in must_seen and key not in nice_seen:
-                    nice_seen.add(key)
-                    nice_to_have.append(skill)
-            else:
-                if key not in must_seen:
-                    must_seen.add(key)
-                    must_have.append(skill)
+        for sentence in re.split(r";|(?<=[.!?])\s+", line):
+            clauses = [sentence]
+            if _NICE_TO_HAVE_CUE.search(sentence) and (
+                _SECTION_RESET_CUE.search(sentence)
+                or len(_YEARS_EXP_PATTERN.findall(sentence)) > 1
+            ):
+                clauses = re.split(r",|\s+(?:and|but|và|nhưng)\s+", sentence, flags=re.I)
+
+            preferred = in_nice_section
+            for clause in clauses:
+                if _NICE_TO_HAVE_CUE.search(clause):
+                    preferred = True
+                elif _SECTION_RESET_CUE.search(clause):
+                    preferred = False
+
+                if not preferred:
+                    for match in _YEARS_EXP_PATTERN.finditer(clause):
+                        years = float(match.group(1))
+                        if 0 <= years <= 30:
+                            required_years.append(years)
+
+                for skill, _ in find_skills_in_text(clause):
+                    key = skill.lower()
+                    if preferred:
+                        if key not in nice_seen:
+                            nice_seen.add(key)
+                            nice_to_have.append(skill)
+                    elif key not in must_seen:
+                        must_seen.add(key)
+                        must_have.append(skill)
 
         bullet_match = _RESP_CUE_PATTERN.match(line)
         if bullet_match and len(responsibilities) < 15:
@@ -142,10 +157,8 @@ def extract_jd_heuristics(jd_text: str, jd_id: str) -> JDExtracted:
                 must_seen.add(key)
                 must_have.append(skill)
 
-    # Minimum years of experience
-    exp_matches = [float(m.group(1)) for m in _YEARS_EXP_PATTERN.finditer(cleaned_text)]
-    valid_exps = [y for y in exp_matches if 0.0 <= y <= 30.0]
-    min_years_exp = max(valid_exps) if valid_exps else 0.0
+    min_years_exp = max(required_years, default=0.0)
+    nice_to_have = [skill for skill in nice_to_have if skill.lower() not in must_seen]
 
     # Required education (pick highest mentioned required level)
     required_education = DegreeLevel.UNKNOWN

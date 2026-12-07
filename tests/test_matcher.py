@@ -15,7 +15,7 @@ from sklearn.preprocessing import StandardScaler
 
 from src.explainer.llm_explainer import attach_explanation, generate_explanation
 from src.features.embedder import LightweightHashEmbedder
-from src.features.feature_builder import FEATURE_NAMES, build_pair_features
+from src.features.feature_builder import FEATURE_NAMES, build_pair_features, extract_jd_heuristics
 from src.matcher.predictor import CVJDMatcher
 from src.matcher.train import train_and_evaluate
 from src.schemas import (
@@ -616,7 +616,6 @@ def test_gemini_api_embedder_mock_and_lru_cache(monkeypatch):
 
 
 def test_jd_heuristics_experience_range_and_multiline_preferred_skills():
-    from src.features.feature_builder import extract_jd_heuristics
 
     # 1. Experience ranges ("2–5 years of experience", "3 to 6 yrs", "1.5-3 năm") must take min bound
     jd_range = extract_jd_heuristics(
@@ -666,3 +665,34 @@ def test_jd_heuristics_experience_range_and_multiline_preferred_skills():
     )
     assert "Docker" in jd_pref_qual.nice_to_have_skills
     assert "Docker" not in jd_pref_qual.must_have_skills
+
+
+@pytest.mark.parametrize(
+    ("text", "years"),
+    [
+        ("Minimum 2 years required; 5 years preferred.", 2),
+        ("5 years required; 2 years preferred.", 5),
+        ("2 years of experience, 5 years preferred.", 2),
+        ("Preferred qualifications:\n- 5 years in Python", 0),
+        ("Preferred: 5 years. Required: 2 years.", 2),
+        ("Required: 1.5–3 years; preferred: 5 years.", 1.5),
+    ],
+)
+def test_jd_only_counts_required_experience(text, years):
+    assert extract_jd_heuristics(text, "experience").min_years_exp == years
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Required: Python, Docker preferred.",
+        "Preferred: Docker; Required: Python.",
+        "Required: Python and Docker preferred.",
+        "Bắt buộc: Python, Docker là lợi thế.",
+        "Preferred skills:\n- Python\n- Docker\nRequired skills:\n- Python",
+    ],
+)
+def test_jd_separates_required_and_preferred_skills(text):
+    jd = extract_jd_heuristics(text, "mixed")
+    assert jd.must_have_skills == ["Python"]
+    assert jd.nice_to_have_skills == ["Docker"]
